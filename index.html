@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Interactive Script Rehearsal</title>
+<style>
+body { font-family: Arial; padding: 20px; background: #f0f0f0; }
+h1 { color: #333; }
+#controls { margin-bottom: 20px; }
+#status { margin-top: 10px; font-weight: bold; }
+#scriptDisplay { margin-top: 20px; background: #fff; padding: 10px; border-radius: 5px; max-height: 400px; overflow-y: auto; }
+.correct { color: green; }
+.incorrect { color: red; font-weight: bold; }
+</style>
+</head>
+<body>
+
+<h1>Interactive Script Rehearsal</h1>
+
+<div id="controls">
+  <button id="start">Start Scene</button>
+</div>
+
+<div id="status">Press "Start Scene" to begin.</div>
+<div id="scriptDisplay"></div>
+
+<audio id="buzz" src="https://www.soundjay.com/button/beep-07.wav"></audio>
+
+<script>
+const script = [
+  { partner: "What... are you doing to me? What is going on?", user: "For this, I cannot bear to be seen, even by moonlight." },
+  { partner: "Just tell me now-- Are you going to hurt me?", user: "You are not the only victim here!" },
+  { partner: "What did I do to you?", user: "I have been streaming myself to a drip pining for you over a full 21 months. I couldn't bear the drip any longer. i was starting to worry when something drove me to move against you but not to hurt you in a real way, but only to remove a barrier." }
+];
+
+function normalizeText(text) {
+  return text.toLowerCase().replace(/[.,!?]/g, '').trim();
+}
+
+
+function similarity(a, b) {
+  const aWords = a.split(/\s+/);
+  const bWords = b.split(/\s+/);
+  let matches = 0;
+  aWords.forEach((word, i) => { if (bWords[i] === word) matches++; });
+  return matches / Math.max(aWords.length, bWords.length);
+}
+
+
+function say(text) {
+  return new Promise(resolve => {
+    const msg = new SpeechSynthesisUtterance(text);
+    speechSynthesis.speak(msg);
+    msg.onend = resolve;
+  });
+}
+
+let audioCtx, analyser, dataArray;
+
+async function initMic() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  audioCtx = new AudioContext();
+  const src = audioCtx.createMediaStreamSource(stream);
+  analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 512;
+  src.connect(analyser);
+  dataArray = new Uint8Array(analyser.frequencyBinCount);
+}
+
+function getVolume() {
+  analyser.getByteFrequencyData(dataArray);
+  return dataArray.reduce((a, b) => a + b, 0) / dataArray.length;
+}
+
+async function waitForUserToSpeak() {
+  document.getElementById("status").textContent = "Waiting for you to speak...";
+  return new Promise(resolve => {
+    function check() {
+      if (getVolume() > 15) resolve();
+      else requestAnimationFrame(check);
+    }
+    check();
+  });
+}
+
+async function waitForUserToFinish() {
+  document.getElementById("status").textContent = "Listening until you stop talking...";
+  return new Promise(resolve => {
+    let silenceStart = null;
+    const SILENCE_TIME = 1000;
+
+    function check() {
+      const vol = getVolume();
+      if (vol < 10) {
+        if (!silenceStart) silenceStart = performance.now();
+        else if (performance.now() - silenceStart > SILENCE_TIME) resolve();
+      } else {
+        silenceStart = null;
+      }
+      requestAnimationFrame(check);
+    }
+    check();
+  });
+}
+
+async function getUserLine(partnerLine, expectedLine) {
+  return new Promise((resolve, reject) => {
+    const recognition = new (window.SpeechRecognition || window.webkitSpeechRecognition)();
+    recognition.lang = 'en-US';
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+
+    document.getElementById("status").textContent = "Speak your line now...";
+
+    recognition.onresult = (event) => {
+      const spokenLine = event.results[0][0].transcript.trim();
+      const normExpected = normalizeText(expectedLine);
+      const normSpoken = normalizeText(spokenLine);
+
+      let correct = normExpected === normSpoken;
+
+    
+      if (!correct && similarity(normExpected, normSpoken) < 0.3) {
+        const transcriptDiv = document.getElementById("scriptDisplay");
+        transcriptDiv.innerHTML += `<div><b>Partner:</b> <span style="color:blue">${partnerLine}</span></div>`;
+        transcriptDiv.innerHTML += `<div><b>You:</b> <span class="incorrect">${spokenLine}</span></div>`;
+        transcriptDiv.innerHTML += `<div><b>Correct line:</b> ${expectedLine}</div>`;
+        transcriptDiv.scrollTop = transcriptDiv.scrollHeight;
+        document.getElementById("status").textContent = "❌ Completely wrong!";
+        document.getElementById("buzz").play();
+        resolve(false);
+        return;
+      }
+
+      const expectedWords = normExpected.split(/\s+/);
+      const spokenWords = normSpoken.split(/\s+/);
+      const highlighted = [];
+      for (let i = 0; i < expectedWords.length; i++) {
+        if (spokenWords[i] && expectedWords[i] === spokenWords[i]) {
+          highlighted.push(`<span class="correct">${spokenWords[i]}</span>`);
+        } else {
+          highlighted.push(`<span class="incorrect">${spokenWords[i] || "(missing)"}</span>`);
+          correct = false;
+        }
+      }
+
+      const transcriptDiv = document.getElementById("scriptDisplay");
+      transcriptDiv.innerHTML += `<div><b>Partner:</b> <span style="color:blue">${partnerLine}</span></div>`;
+      transcriptDiv.innerHTML += `<div><b>You:</b> ${highlighted.join(" ")}</div>`;
+      transcriptDiv.scrollTop = transcriptDiv.scrollHeight;
+
+      if (!correct) {
+        document.getElementById("status").textContent = "❌ Incorrect! Try again.";
+        document.getElementById("buzz").play();
+      } else {
+        document.getElementById("status").textContent = "✅ Correct!";
+      }
+
+      resolve(correct);
+    };
+
+    recognition.onerror = (event) => reject(event.error);
+    recognition.start();
+  });
+}
+
+let currentLine = 0;
+
+async function runScene() {
+  document.getElementById("start").disabled = true;
+  await initMic();
+
+  while (currentLine < script.length) {
+    const lineObj = script[currentLine];
+    await say(lineObj.partner);
+
+    let correct = false;
+    let retries = 0;
+    const MAX_RETRIES = 3;
+
+    while (!correct && retries < MAX_RETRIES) {
+      await waitForUserToSpeak();
+      await waitForUserToFinish();
+      correct = await getUserLine(lineObj.partner, lineObj.user);
+      retries++;
+
+      if (!correct && retries >= MAX_RETRIES) {
+        const transcriptDiv = document.getElementById("scriptDisplay");
+        transcriptDiv.innerHTML += `<div><b>Correct line:</b> ${lineObj.user}</div>`;
+        transcriptDiv.scrollTop = transcriptDiv.scrollHeight;
+        document.getElementById("status").textContent = "Max retries reached. Moving on...";
+      }
+    }
+
+    currentLine++;
+  }
+
+  document.getElementById("status").textContent = "Scene complete!";
+}
+
+document.getElementById("start").onclick = runScene;
+</script>
+</body>
+</html>
